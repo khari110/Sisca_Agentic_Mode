@@ -1,0 +1,23 @@
+diff --git a/static/styles.css b/static/styles.css
+index e58821a..c7c1abe 100644
+--- a/static/styles.css
++++ b/static/styles.css
+@@ -1740,3 +1740,18 @@ body:not(.keys-page-open) .centered-layout:has(.chat-messages .message) .chat-me
+ 
+ /* Thinking dots: Sisca logo ke bilkul barabar (vertical center) */
+ .assistant-message .typing-dots { align-items: center; min-height: 26px; padding: 0; }
++
++/* =========================================
++   THINKING STATE: sirf Sisca logo normal rotate (dots aur glow nahi)
++========================================= */
++.typing-dots { display: none; }
++#tempTypingIndicator .message-wrapper { display: none; }
++#tempTypingIndicator .message-avatar img {
++    animation: siscaLogoSpin 2s linear infinite;
++    filter: none;
++}
++@keyframes siscaLogoSpin { to { transform: rotate(360deg); } }
++
++@media (prefers-reduced-motion: reduce) {
++    #tempTypingIndicator .message-avatar img { animation: none; }
++}
