@@ -1689,14 +1689,14 @@ body.keys-page-open .centered-layout { justify-content: flex-start; }
 /* =========================================
    HEADER GLASS BAR + FULL-HEIGHT CHAT
 ========================================= */
-:root { --header-h: 70px; }
+:root { --header-h: 56px; }
 
-/* Header: logo / toggle thora upar (25px -> 14px), buttons ka center header ke center par */
-.sidebar-toggle-btn { top: 14px; }
-.panel-toggle-btn { top: 14px; }
-.minimal-top-nav { top: 14px; }
+/* Header: logo / toggle upar (top 8px), 42px buttons ka center header (56px) ke center par */
+.sidebar-toggle-btn { top: 7px; }
+.panel-toggle-btn { top: 7px; }
+.minimal-top-nav { top: 7px; }
 /* Sidebar ka X button Sisca logo ke barabar rahe */
-.sidebar-header { height: 56px; padding-top: 14px; }
+.sidebar-header { height: 49px; padding-top: 7px; }
 
 /* Header section: glassmorphism bar (chat isi ke peeche scroll hoti hai) */
 body::before {
@@ -1717,7 +1717,7 @@ body::before {
    aur chat box footer ke qareeb thore gap par rahe */
 body:not(.keys-page-open) .centered-layout:has(.chat-messages .message) {
     justify-content: flex-end;
-    padding: 0 2rem 1rem;
+    padding: 0 1.5rem 1rem;
 }
 body:not(.keys-page-open) .centered-layout:has(.chat-messages .message) .chat-section-centered {
     flex: 1 1 auto;
@@ -1730,3 +1730,10 @@ body:not(.keys-page-open) .centered-layout:has(.chat-messages .message) .chat-me
     padding-top: calc(var(--header-h) + 1rem);
     margin-bottom: 1rem;
 }
+/* Messages / thinking dots neeche (input ke qareeb) align; lambi chat ho to normal scroll */
+body:not(.keys-page-open) .centered-layout:has(.chat-messages .message) .chat-messages > :first-child {
+    margin-top: auto;
+}
+
+/* Chat box ki width zyada (650px -> 880px) */
+.chat-section-centered { max-width: 880px; }
