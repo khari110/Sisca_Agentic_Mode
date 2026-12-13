@@ -1685,3 +1685,48 @@ body.keys-page-open .centered-layout { justify-content: flex-start; }
     transition: background 0.2s;
 }
 .keys-remove-all:hover { background: rgba(239, 68, 68, 0.08); }
+
+/* =========================================
+   HEADER GLASS BAR + FULL-HEIGHT CHAT
+========================================= */
+:root { --header-h: 70px; }
+
+/* Header: logo / toggle thora upar (25px -> 14px), buttons ka center header ke center par */
+.sidebar-toggle-btn { top: 14px; }
+.panel-toggle-btn { top: 14px; }
+.minimal-top-nav { top: 14px; }
+/* Sidebar ka X button Sisca logo ke barabar rahe */
+.sidebar-header { height: 56px; padding-top: 14px; }
+
+/* Header section: glassmorphism bar (chat isi ke peeche scroll hoti hai) */
+body::before {
+    content: "";
+    position: fixed;
+    top: 0; left: 0; right: 0;
+    height: var(--header-h);
+    z-index: 50;
+    background: rgba(255, 255, 255, 0.55);
+    -webkit-backdrop-filter: blur(16px) saturate(160%);
+    backdrop-filter: blur(16px) saturate(160%);
+    border-bottom: 1px solid rgba(0, 96, 100, 0.08);
+    box-shadow: 0 4px 20px rgba(0, 96, 100, 0.06);
+    pointer-events: none;
+}
+
+/* Chat shuru hone ke baad: chat poori height le, header ke peechay scroll ho,
+   aur chat box footer ke qareeb thore gap par rahe */
+body:not(.keys-page-open) .centered-layout:has(.chat-messages .message) {
+    justify-content: flex-end;
+    padding: 0 2rem 1rem;
+}
+body:not(.keys-page-open) .centered-layout:has(.chat-messages .message) .chat-section-centered {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+body:not(.keys-page-open) .centered-layout:has(.chat-messages .message) .chat-messages {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    padding-top: calc(var(--header-h) + 1rem);
+    margin-bottom: 1rem;
+}
