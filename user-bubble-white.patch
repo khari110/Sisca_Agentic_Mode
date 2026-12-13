@@ -1,0 +1,28 @@
+diff --git a/static/styles.css b/static/styles.css
+index b72aba4..389d3ae 100644
+--- a/static/styles.css
++++ b/static/styles.css
+@@ -142,15 +142,16 @@ body {
+     color: var(--text-dark);
+ }
+ 
+-/* User Bubble (Deep Teal to Slate Gradient) */
++/* User Bubble (white, same as Sisca's old bubble) */
+ .user-message { align-self: flex-end; flex-direction: row-reverse; }
+ .user-message .message-avatar { display: none; }
+-.user-message .message-content { 
+-    background: linear-gradient(135deg , var(--theme-primary),rgb(14, 172, 158)); 
+-    color: var(--text-light); 
+-    border-radius: 20px 20px 4px 20px; 
+-    border: 1px solid rgba(255,255,255,0.1); 
+-    box-shadow: 0 4px 15px rgba(0, 96, 100, 0.3); 
++.user-message .message-content {
++    background: rgba(255, 255, 255, 0.9);
++    backdrop-filter: blur(10px);
++    border: 1px solid rgba(69, 90, 100, 0.15);
++    border-radius: 20px 20px 4px 20px;
++    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.02);
++    color: var(--text-dark);
+ }
+ 
+ #imagePreviewContainer { position: absolute; bottom: 80px; left: 2rem; padding: 0.5rem; background: rgba(255, 255, 255, 0.95); border-radius: 1rem; }
