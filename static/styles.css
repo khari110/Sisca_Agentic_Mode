@@ -1742,35 +1742,16 @@ body:not(.keys-page-open) .centered-layout:has(.chat-messages .message) .chat-me
 .assistant-message .typing-dots { align-items: center; min-height: 26px; padding: 0; }
 
 /* =========================================
-   THINKING ANIMATION (Sisca teal theme)
+   THINKING STATE: sirf Sisca logo normal rotate (dots aur glow nahi)
 ========================================= */
-/* Dots: wave (ek ek karke upar uthte hain, thora bara + roshan hote hain, soft teal glow ke sath) */
-.typing-dots { gap: 6px; }
-.typing-dots span {
-    width: 8px; height: 8px;
-    background: linear-gradient(135deg, rgb(14, 172, 158), var(--theme-primary));
-    opacity: 0.35;
-    animation: siscaThinkWave 1.3s infinite cubic-bezier(0.45, 0.05, 0.55, 0.95);
-}
-.typing-dots span:nth-child(1) { animation-delay: 0s; }
-.typing-dots span:nth-child(2) { animation-delay: 0.16s; }
-.typing-dots span:nth-child(3) { animation-delay: 0.32s; }
-@keyframes siscaThinkWave {
-    0%, 60%, 100% { transform: translateY(0) scale(0.75); opacity: 0.35; box-shadow: 0 0 0 0 rgba(30, 158, 137, 0); }
-    30%           { transform: translateY(-6px) scale(1.15); opacity: 1;   box-shadow: 0 4px 10px rgba(30, 158, 137, 0.35); }
-}
-
-/* Sisca logo: sochte waqt swirl dheere ghoomta hai + halki teal glow */
+.typing-dots { display: none; }
+#tempTypingIndicator .message-wrapper { display: none; }
 #tempTypingIndicator .message-avatar img {
-    animation: siscaLogoSpin 3s linear infinite, siscaLogoGlow 1.6s ease-in-out infinite;
+    animation: siscaLogoSpin 2s linear infinite;
+    filter: none;
 }
 @keyframes siscaLogoSpin { to { transform: rotate(360deg); } }
-@keyframes siscaLogoGlow {
-    0%, 100% { filter: drop-shadow(0 0 0 rgba(30, 158, 137, 0)); }
-    50%      { filter: drop-shadow(0 0 6px rgba(30, 158, 137, 0.45)); }
-}
 
 @media (prefers-reduced-motion: reduce) {
-    .typing-dots span { animation: none; opacity: 0.7; }
     #tempTypingIndicator .message-avatar img { animation: none; }
 }
