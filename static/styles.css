@@ -1735,5 +1735,8 @@ body:not(.keys-page-open) .centered-layout:has(.chat-messages .message) .chat-me
     margin-top: auto;
 }
 
-/* Chat box ki width zyada (650px -> 880px) */
-.chat-section-centered { max-width: 880px; }
+/* Chat box ki width (650px -> 760px) */
+.chat-section-centered { max-width: 760px; }
+
+/* Thinking dots: Sisca logo ke bilkul barabar (vertical center) */
+.assistant-message .typing-dots { align-items: center; min-height: 26px; padding: 0; }
