@@ -1,0 +1,26 @@
+diff --git a/static/styles.css b/static/styles.css
+index 86ecce6..b72aba4 100644
+--- a/static/styles.css
++++ b/static/styles.css
+@@ -129,13 +129,16 @@ body {
+ 
+ .message-content { padding: 0.8rem 1.2rem; font-size: 0.95rem; line-height: 1.5; box-shadow: 0 4px 15px rgba(0,0,0,0.02); }
+ 
+-/* Assistant Bubble (Light) */
++/* Assistant Response (plain text, no bubble) */
+ .assistant-message { align-self: flex-start; }
++.assistant-message .message-avatar { margin-top: 0.3rem; margin-bottom: auto; }
+ .assistant-message .message-content { 
+-    background: rgba(255, 255, 255, 0.9); 
+-    backdrop-filter: blur(10px); 
+-    border: 1px solid rgba(69, 90, 100, 0.15); 
+-    border-radius: 20px 20px 20px 4px; 
++    background: transparent; 
++    backdrop-filter: none; 
++    border: none; 
++    border-radius: 0; 
++    box-shadow: none; 
++    padding: 0.5rem 0.2rem; 
+     color: var(--text-dark);
+ }
+ 
