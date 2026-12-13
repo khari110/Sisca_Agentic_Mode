@@ -1,0 +1,39 @@
+diff --git a/templates/index.html b/templates/index.html
+index 4850644..f6e319a 100644
+--- a/templates/index.html
++++ b/templates/index.html
+@@ -1232,6 +1232,8 @@ const chatForm = document.getElementById('chatForm');
+             if (!text) return "";
+             return text
+                 .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
++                .replace(/^[ \t]*#{1,6}[ \t]+(.+)$/gm, '<strong>$1</strong>')
++                .replace(/^[ \t]*[-*\u2022][ \t]+/gm, '\u2022 ')
+                 .replace(/\n/g, '<br>');
+         }
+ 
+@@ -1719,25 +1721,6 @@ const chatForm = document.getElementById('chatForm');
+                         await Promise.all(tasks);
+                         unlockUI();
+                     }
+-                    else if (lineCount > 5 || data.response.length > 250) {
+-                        const tasks = [];
+-                        tasks.push(addMessage("Document generated. Displayed on the main workspace.", 'assistant', false));
+-                        
+-                        // --- BUG FIX: Hide VNC Screen immediately so the document is visible! ---
+-                        closeLiveScreen();
+-                        
+-                        displayInRightPanel(data.response);
+-                        
+-                        if (data.audio) {
+-                            tasks.push(playAudio(data.audio));
+-                        }
+-                        
+-                        if (data.action === 'open_url' && data.url) {
+-                            window.open(data.url, '_blank');
+-                        }
+-                        await Promise.all(tasks);
+-                        unlockUI();
+-                    }  
+                     else {
+                         const tasks = [];
+                         tasks.push(addMessage(data.response, 'assistant', !wasVoiceCommand));
