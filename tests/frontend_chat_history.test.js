@@ -102,6 +102,33 @@ async function page({ loggedIn = true, listStatus = 200, confirmAnswer = true } 
   check('F15 message is sent with the open chat\'s id', chatCall && chatCall.body.conversation_id === 3, chatCall && String(chatCall.body.conversation_id));
   check('F16 that chat moves to the top (already was) and stays active', w.document.querySelector('.chat-history-item.active').dataset.id === '3');
 
+  // ---- New chat: animation hygiene (state must be final in ONE synchronous step, no flash of the old fade-out state)
+  {
+    const b = $('brandWrapper');
+    b.style.display = 'none'; b.classList.remove('show-tech'); b.classList.add('hide-tech');   // state after a chat was opened
+    const log = [];
+    const mo = new w.MutationObserver((recs) => recs.forEach((r) => log.push(r.attributeName)));
+    mo.observe(b, { attributes: true });
+    let timers = 0; const st = w.setTimeout; w.setTimeout = (...a) => { timers++; return st(...a); };
+    $('newChatBtn').click();
+    w.setTimeout = st;
+    check('F16b New chat: logo is in its final visible state synchronously (no delayed class swap)', b.style.display === 'flex' && b.classList.contains('show-tech') && !b.classList.contains('hide-tech'), b.className + ' / ' + b.style.display);
+    check('F16c New chat: no setTimeout is used to start the logo animation', timers === 0, 'timers=' + timers);
+    mo.disconnect();
+    // clicking New chat again on an already-visible logo must not restart the animation
+    const mo2 = new w.MutationObserver((recs) => recs.forEach((r) => log.push('again:' + r.attributeName)));
+    mo2.observe(b, { attributes: true });
+    $('newChatBtn').click(); await p.sleep(50);
+    check('F16d New chat twice: logo is left alone (no animation restart)', !log.some((x) => x.startsWith('again:')), log.join(','));
+    mo2.disconnect();
+    const css = fs.readFileSync(require('path').join(__dirname, '..', 'static', 'styles.css'), 'utf8');
+    check('F16e CSS: fade-in ends with filter:none (no permanent blur layer under the float animation)', /@keyframes techFadeIn[\s\S]*?100%\s*\{[^}]*filter:\s*none/.test(css));
+    check('F16f CSS: blur strength is a single variable', /--brand-blur:\s*10px/.test(css) && /blur\(var\(--brand-blur/.test(css));
+    check('F16g CSS: reduced-motion does not make the float animation run at 0.01s', !/animation-duration:\s*0\.01s/.test(css));
+    // put the chat back to the opened state for the rest of the flow
+    w.document.querySelectorAll('.chat-history-item')[0].querySelector('.chat-history-title').click(); await p.sleep(150);
+  }
+
   // ---- New chat
   $('newChatBtn').click(); await p.sleep(150);
   check('F17 New chat clears the conversation and shows the logo again', w.document.querySelectorAll('#chatMessages .message').length === 0 && !w.document.querySelector('.chat-history-item.active') && $('brandWrapper').style.display === 'flex');

@@ -2633,14 +2633,21 @@ window.siscaChat = (function () {
     }
 
     // ---------- chat area helpers
+    // Logo + greeting. Classes PEHLE (jab element display:none hai), display usi tick me: browser animation ko
+    // pehle keyframe se saaf shuru karta hai. (Pehle display:flex + purani "hide-tech" class ek frame ke liye
+    // dikhti thi aur 30ms baad class badalti thi -> flash + atakna.)
     function setBrand(visible) {
         const b = $('brandWrapper');
         if (!b) return;
         if (visible) {
+            if (b.style.display !== 'none' && b.classList.contains('show-tech')) return;   // already visible: dobara animate nahi
+            b.classList.remove('hide-tech');
+            b.classList.add('show-tech');
             b.style.display = 'flex';
-            setTimeout(() => { b.classList.remove('hide-tech'); b.classList.add('show-tech'); }, 30);
         } else {
-            b.classList.remove('show-tech'); b.classList.add('hide-tech'); b.style.display = 'none';
+            b.classList.remove('show-tech');
+            b.classList.add('hide-tech');
+            b.style.display = 'none';
         }
     }
     function resetChatArea() {
@@ -2689,11 +2696,16 @@ window.siscaChat = (function () {
     function startNew() {
         if (busy()) { toast('Please wait for Sisca to finish, or press Stop.', 'info'); return; }
         currentId = null;
+        // Chat khali karna + logo dikhana ek hi synchronous block me: layout sirf EK baar badalta hai aur
+        // animation final layout par chalti hai (pehle do alag layout jumps animation ke beech me aate thay).
         resetChatArea();
         setBrand(true);
-        render();
+        document.querySelectorAll('#chatHistoryList .chat-history-item.active').forEach((n) => {
+            n.classList.remove('active');
+            const t = n.querySelector('.chat-history-title'); if (t) t.removeAttribute('aria-current');
+        });                                    // poori list dobara banane ki zarurat nahi
         const mi = $('messageInput');
-        if (mi && !mi.disabled) mi.focus();
+        if (mi && !mi.disabled) mi.focus({ preventScroll: true });
         closeSidebarOnMobile();
     }
 

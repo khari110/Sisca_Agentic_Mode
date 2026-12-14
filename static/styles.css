@@ -509,21 +509,25 @@ body {
 .brand-wrapper.hide-tech {
     animation: techFadeOut 0.5s cubic-bezier(0.165, 0.84, 0.44, 1) forwards;
     pointer-events: none;
+    will-change: transform, opacity, filter;   /* apni GPU layer: blur/fade main thread par repaint nahi hota */
 }
 
 .brand-wrapper.show-tech {
     /* Pehle techFadeIn chalega, aur 0.5 second ke baad wapas gentleFloat shuru ho jayega */
     animation: techFadeIn 0.5s cubic-bezier(0.165, 0.84, 0.44, 1) forwards, gentleFloat 4s ease-in-out 0.5s infinite;
+    will-change: transform, opacity, filter;
 }
 
+/* Blur ki miqdar ek jagah: agar kisi device par ab bhi atke to :root me --brand-blur: 0px kar dein (sirf fade + slide rahega).
+   End state me "filter: none": warna blur(0) hamesha laga rehta aur gentleFloat har frame filter-surface par chalta. */
 @keyframes techFadeOut {
-    0% { opacity: 1; filter: blur(0); transform: scale(1); }
-    100% { opacity: 0; filter: blur(15px); transform: scale(1.1); visibility: hidden; }
+    0% { opacity: 1; filter: none; transform: scale(1); }
+    100% { opacity: 0; filter: blur(var(--brand-blur, 10px)); transform: scale(1.1); visibility: hidden; }
 }
 
 @keyframes techFadeIn {
-    0% { opacity: 0; filter: blur(15px); transform: translateY(15px); }
-    100% { opacity: 1; filter: blur(0); transform: translateY(0); visibility: visible; }
+    0% { opacity: 0; filter: blur(var(--brand-blur, 10px)); transform: translateY(15px); }
+    100% { opacity: 1; filter: none; transform: translateY(0); visibility: visible; }
 }
 
 /* Half-person Logo (Avatar) */
@@ -1836,3 +1840,10 @@ body:not(.keys-page-open) .centered-layout:has(.chat-messages .message) .chat-me
     color: var(--theme-primary); font: 600 0.82rem var(--font-family); cursor: pointer;
 }
 .chat-view-report-btn:hover { background: rgba(30, 158, 137, 0.16); }
+
+:root { --brand-blur: 10px; }
+@media (prefers-reduced-motion: reduce) {
+    :root { --brand-blur: 0px; }
+    .brand-wrapper { animation: none; }                                   /* float band */
+    .brand-wrapper.show-tech { animation: techFadeIn 0.3s ease-out forwards; }   /* sirf halka fade-in */
+}
