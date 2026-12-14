@@ -244,7 +244,9 @@ def delete_conversation(get_conn, user_email, conv_id):
 
 
 def list_messages(get_conn, user_email, conv_id, limit=500):
-    """Frontend ke liye: [{id, role: 'user'|'assistant', content, meta}] oldest -> newest. Ownership check JOIN me."""
+    """Frontend ke liye: [{id, role: 'user'|'assistant', content, meta}] oldest -> newest.
+    Ownership check isi ek query ke JOIN me hai (pehle alag SELECT thi = ek extra network round trip).
+    None = conversation nahi mili (ya aap ki nahi)."""
     if _guest(user_email):
         return None
     conn = get_conn()
@@ -252,14 +254,17 @@ def list_messages(get_conn, user_email, conv_id, limit=500):
         return None
     try:
         c = conn.cursor()
-        c.execute("SELECT 1 FROM conversations WHERE id=%s AND user_email=%s", (conv_id, user_email))
-        if not c.fetchone():
-            return None
-        c.execute("""SELECT id, role, content, meta FROM chat_messages
-                     WHERE conversation_id=%s AND user_email=%s ORDER BY id DESC LIMIT %s""",
-                  (conv_id, user_email, limit))
+        c.execute("""SELECT m.id, m.role, m.content, m.meta
+                     FROM chat_messages m JOIN conversations c ON c.id = m.conversation_id
+                     WHERE m.conversation_id=%s AND c.user_email=%s
+                     ORDER BY m.id DESC LIMIT %s""", (conv_id, user_email, limit))
+        rows = c.fetchall()
+        if not rows:   # khali ya paraya: sirf is surat me ek extra check
+            c.execute("SELECT 1 FROM conversations WHERE id=%s AND user_email=%s", (conv_id, user_email))
+            if not c.fetchone():
+                return None
         out = []
-        for mid, role, content, meta in reversed(c.fetchall()):
+        for mid, role, content, meta in reversed(rows):
             try:
                 meta_obj = json.loads(meta) if meta else None
             except Exception:

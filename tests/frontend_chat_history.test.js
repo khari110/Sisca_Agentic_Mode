@@ -21,7 +21,7 @@ const MSGS = {
       { id: 6, role: 'assistant', content: 'chart report text', meta: { panel: true, chart_url: '/static/outputs/chart_0123456789abcdef.png?t=1' } }],
 };
 
-async function page({ loggedIn = true, listStatus = 200, confirmAnswer = true } = {}) {
+async function page({ loggedIn = true, listStatus = 200, confirmAnswer = true, delays = {}, missing = [], wait = 300 } = {}) {
   const calls = [];
   let convs = CONVS.map((c) => ({ ...c }));
   const errors = [];
@@ -29,10 +29,10 @@ async function page({ loggedIn = true, listStatus = 200, confirmAnswer = true } 
   const fetchMock = (url, opts = {}) => {
     const method = (opts.method || 'GET').toUpperCase();
     calls.push({ url, method, body: opts.body ? JSON.parse(opts.body) : null });
-    const reply = (status, data) => Promise.resolve({ ok: status < 400, status, json: async () => data });
+    const reply = (status, data, ms = 0) => new Promise((res) => setTimeout(() => res({ ok: status < 400, status, json: async () => data }), ms));
     let m;
     if (url === '/api/conversations' && method === 'GET') return listStatus === 200 ? reply(200, { conversations: convs }) : reply(listStatus, { error: 'Login required' });
-    if ((m = url.match(/^\/api\/conversations\/(\d+)\/messages$/))) return MSGS[m[1]] ? reply(200, { messages: MSGS[m[1]] }) : reply(404, { error: 'nf' });
+    if ((m = url.match(/^\/api\/conversations\/(\d+)\/messages$/))) return (MSGS[m[1]] && !missing.includes(Number(m[1]))) ? reply(200, { messages: MSGS[m[1]] }, delays[m[1]] || 0) : reply(404, { error: 'nf' }, delays[m[1]] || 0);
     if ((m = url.match(/^\/api\/conversations\/(\d+)$/)) && method === 'PATCH') { const c = convs.find((x) => x.id == m[1]); c.title = JSON.parse(opts.body).title; return reply(200, { success: true, title: c.title }); }
     if ((m = url.match(/^\/api\/conversations\/(\d+)$/)) && method === 'DELETE') { convs = convs.filter((x) => x.id != m[1]); return reply(200, { success: true }); }
     if (url === '/api/chat') {
@@ -50,7 +50,7 @@ async function page({ loggedIn = true, listStatus = 200, confirmAnswer = true } 
       if (loggedIn) w.localStorage.setItem('sisca_user', JSON.stringify({ first_name: 'T', last_name: 'U', email: 't@x.com' }));
     },
   });
-  await sleep(300);
+  await sleep(wait);
   const $ = (id) => dom.window.document.getElementById(id);
   return { dom, w: dom.window, $, calls, errors, sleep };
 }
@@ -165,9 +165,83 @@ async function page({ loggedIn = true, listStatus = 200, confirmAnswer = true } 
 
   // ---- busy guard
   const p3 = await page();
+  await p3.sleep(900);   // prefetch of the top chats is done
+  const beforeCalls = p3.calls.length;
   p3.w.eval('currentAbortController = new AbortController()');
-  p3.w.document.querySelector('.chat-history-item .chat-history-title').click(); await p3.sleep(100);
-  check('F26 cannot switch chats while Sisca is still answering', !p3.calls.some((c) => /\/messages$/.test(c.url)));
+  p3.w.document.querySelectorAll('.chat-history-item')[1].querySelector('.chat-history-title').click(); await p3.sleep(100);
+  check('F26 cannot switch chats while Sisca is still answering', p3.calls.length === beforeCalls && p3.w.document.querySelector('.chat-history-item.active') === null, 'new calls: ' + (p3.calls.length - beforeCalls));
+
+  // ---- SPEED: cache, prefetch, instant open, no stale overwrite
+  {
+    const msgCalls = (pp, id) => pp.calls.filter((c) => new RegExp('/api/conversations/' + id + '/messages$').test(c.url)).length;
+    const items = (pp) => [...pp.w.document.querySelectorAll('.chat-history-item')];
+
+    // S1/S2: top chats are warmed in the background, a click then renders SYNCHRONOUSLY from cache with no request
+    let q = await page(); await q.sleep(1200);
+    check('S1  the 3 newest chats were prefetched in the background (one request each)', [3, 2, 1].every((id) => msgCalls(q, id) === 1), [3, 2, 1].map((id) => msgCalls(q, id)).join(','));
+    const before = q.calls.length;
+    items(q)[0].querySelector('.chat-history-title').click();
+    const n = q.w.document.querySelectorAll('#chatMessages .message').length;     // NOTE: no await between click and this read
+    check('S2  clicking a warmed chat paints its messages in the same tick (no waiting)', n === 2 && !q.w.document.querySelector('.chat-skeleton'), 'messages=' + n);
+    check('S2b ...and makes no network request while the cache is fresh', q.calls.length === before);
+    check('S2c the clicked chat is highlighted immediately', items(q)[0].classList.contains('active'));
+
+    // S3: hover starts the download before the click; a second hover doesn't duplicate it
+    q = await page({ wait: 100 });
+    items(q)[1].dispatchEvent(new q.w.MouseEvent('mouseover', { bubbles: true })); await q.sleep(20);
+    items(q)[1].dispatchEvent(new q.w.MouseEvent('mouseover', { bubbles: true })); await q.sleep(20);
+    check('S3  hovering a chat prefetches it exactly once', msgCalls(q, 2) === 1, 'requests=' + msgCalls(q, 2));
+    items(q)[1].querySelector('.chat-history-title').click(); await q.sleep(60);
+    check('S3b clicking after the hover reuses that download (still one request)', msgCalls(q, 2) === 1 && q.w.document.querySelectorAll('#chatMessages .message').length === 2);
+
+    // S4: slow server -> skeleton only after 120 ms; fast server -> never a flash of skeleton
+    q = await page({ wait: 100, delays: { 3: 500 } });
+    items(q)[0].querySelector('.chat-history-title').click(); await q.sleep(60);
+    check('S4  within 120 ms there is no skeleton flash', !q.w.document.querySelector('.chat-skeleton'));
+    await q.sleep(150);
+    check('S4b a slow load shows a loading skeleton after 120 ms and the chat is already selected', !!q.w.document.querySelector('.chat-skeleton') && items(q)[0].classList.contains('active'));
+    await q.sleep(500);
+    check('S4c skeleton is replaced by the real messages', !q.w.document.querySelector('.chat-skeleton') && q.w.document.querySelectorAll('#chatMessages .message').length === 2);
+
+    // S5: click A (slow) then B (fast): A's late answer must not overwrite B
+    q = await page({ wait: 100, delays: { 3: 600 } });
+    items(q)[0].querySelector('.chat-history-title').click(); await q.sleep(30);
+    items(q)[1].querySelector('.chat-history-title').click(); await q.sleep(900);
+    const texts = [...q.w.document.querySelectorAll('#chatMessages .text-container')].map((x) => x.textContent).join('|');
+    check('S5  fast switching: the last clicked chat wins, a late older response is ignored', texts.includes('research phones') && !texts.includes('hi there') && items(q)[1].classList.contains('active'), texts.slice(0, 60));
+
+    // S6: stale cache is shown instantly, then silently updated if the server has newer messages
+    q = await page(); await q.sleep(1200);
+    const entry = q.w.siscaChat._cache.get(3); entry.messages = entry.messages.slice(); entry.ts -= 60000;   // copy: cache must not alias the mock's array
+    const orig = MSGS[3].slice(); MSGS[3].push({ id: 99, role: 'assistant', content: 'newer message from another device', meta: null });
+    items(q)[0].querySelector('.chat-history-title').click();
+    const instant = q.w.document.querySelectorAll('#chatMessages .message').length;
+    await q.sleep(150);
+    const later = q.w.document.querySelectorAll('#chatMessages .message').length;
+    MSGS[3].length = 0; orig.forEach((x) => MSGS[3].push(x));
+    check('S6  stale cache: old copy appears instantly, newer server messages are merged in afterwards', instant === 2 && later === 3, instant + ' -> ' + later);
+
+    // S7: after sending a message the cached copy is dropped (it lacks the new reply) and quietly re-fetched
+    q = await page(); await q.sleep(1200);
+    items(q)[0].querySelector('.chat-history-title').click(); await q.sleep(50);
+    q.$('messageInput').value = 'one more'; q.$('chatForm').dispatchEvent(new q.w.Event('submit', { cancelable: true, bubbles: true })); await q.sleep(500);
+    check('S7  after a reply the stale cache entry is dropped', !q.w.siscaChat._cache.has(3));
+    await q.sleep(1500);
+    check('S7b ...and re-fetched in the background so coming back is instant again', q.w.siscaChat._cache.has(3));
+
+    // S8: chat deleted elsewhere -> friendly recovery, selection goes back
+    q = await page({ wait: 100, missing: [2] });
+    items(q)[0].querySelector('.chat-history-title').click(); await q.sleep(100);
+    items(q)[1].querySelector('.chat-history-title').click(); await q.sleep(400);
+    check('S8  opening a chat that no longer exists recovers (no stuck skeleton, selection restored)', !q.w.document.querySelector('.chat-skeleton') && items(q)[0].classList.contains('active') && !items(q)[1].classList.contains('active'));
+
+    // S9: deleting a chat drops its cache; logout clears all
+    q = await page(); await q.sleep(1200);
+    items(q)[2].querySelector('.ch-delete').click(); await q.sleep(150);
+    check('S9  deleting a chat removes it from the cache', !q.w.siscaChat._cache.has(1));
+    await q.w.handleLogout(); await q.sleep(100);
+    check('S9b logout clears the cache (no chat content left in memory)', q.w.siscaChat._cache.size === 0);
+  }
 
   // ---- logout
   const p4 = await page();

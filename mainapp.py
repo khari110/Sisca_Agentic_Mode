@@ -272,6 +272,105 @@ def get_db_connection():
     # PostgreSQL connection return karega
     return psycopg2.connect(DB_URL)
 
+
+class _PooledConn:
+    """psycopg2 connection ka patla wrapper: .close() asal me connection ko pool me wapas rakhta hai."""
+    __slots__ = ("_conn", "_pool", "_done")
+
+    def __init__(self, pool, conn):
+        object.__setattr__(self, "_conn", conn)
+        object.__setattr__(self, "_pool", pool)
+        object.__setattr__(self, "_done", False)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def close(self):
+        if not self._done:
+            object.__setattr__(self, "_done", True)
+            self._pool._release(self._conn)
+
+
+class _ReadPool:
+    """Sirf SELECT (history list / messages) ke liye. Door ki DB (Supabase) par har request me naya connection
+    (TLS + login = kai round trips) ~1 second leta hai; yahan connection dobara istemal hota hai.
+    autocommit=True: BEGIN/ROLLBACK ke extra round trips nahi. Write wale kaam purane get_db_connection() par hi hain."""
+
+    def __init__(self, max_idle=4, ping_after=20):
+        self._idle = []
+        self._lock = threading.Lock()
+        self.max_idle = max_idle
+        self.ping_after = ping_after      # itni der idle raha to use karne se pehle halka SELECT 1
+
+    def _new(self):
+        conn = psycopg2.connect(DB_URL, connect_timeout=10, keepalives=1,
+                                keepalives_idle=30, keepalives_interval=10, keepalives_count=3)
+        conn.autocommit = True
+        return conn
+
+    @staticmethod
+    def _discard(conn):
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    def get(self):
+        if not DB_URL:
+            return None
+        while True:
+            with self._lock:
+                item = self._idle.pop() if self._idle else None
+            if item is None:
+                break
+            conn, last_used = item
+            if conn.closed:
+                continue
+            if time.time() - last_used > self.ping_after:
+                try:                       # server ne idle connection band kar diya ho to yahin pata chal jata hai
+                    cur = conn.cursor()
+                    cur.execute("SELECT 1")
+                    cur.close()
+                except Exception:
+                    self._discard(conn)
+                    continue
+            return _PooledConn(self, conn)
+        return _PooledConn(self, self._new())
+
+    def clear(self):
+        with self._lock:
+            idle, self._idle = self._idle, []
+        for conn, _ in idle:
+            self._discard(conn)
+
+    def _release(self, conn):
+        try:
+            healthy = (not conn.closed) and conn.info.transaction_status == psycopg2.extensions.TRANSACTION_STATUS_IDLE
+        except Exception:
+            healthy = False
+        if healthy:
+            with self._lock:
+                if len(self._idle) < self.max_idle:
+                    self._idle.append((conn, time.time()))
+                    return
+        self._discard(conn)
+
+
+_read_pool = _ReadPool()
+
+
+def get_read_connection():
+    return _read_pool.get()
+
+
+def read_with_retry(fn):
+    """Idle connection ko server ne beech me band kar diya ho to ek baar naye connection se dobara try."""
+    try:
+        return fn()
+    except (psycopg2.OperationalError, psycopg2.InterfaceError):
+        _read_pool.clear()
+        return fn()
+
 def init_db():
     conn = get_db_connection()
     if not conn: return
@@ -1918,7 +2017,7 @@ def _resolve_conversation(user_email, requested_id, first_message):
         cid = None
     try:
         if cid is not None:
-            conv = memory_store.get_conversation(get_db_connection, user_email, cid)
+            conv = read_with_retry(lambda: memory_store.get_conversation(get_read_connection, user_email, cid))
             if conv:
                 return conv["id"], conv["title"], False
         title = memory_store.make_title(first_message)
@@ -1956,7 +2055,7 @@ def _need_user():
 def api_list_conversations():
     email, err = _need_user()
     if err: return err
-    resp = jsonify({"conversations": memory_store.list_conversations(get_db_connection, email)})
+    resp = jsonify({"conversations": read_with_retry(lambda: memory_store.list_conversations(get_read_connection, email))})
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -1966,7 +2065,7 @@ def api_list_conversations():
 def api_conversation_messages(conv_id):
     email, err = _need_user()
     if err: return err
-    msgs = memory_store.list_messages(get_db_connection, email, conv_id)
+    msgs = read_with_retry(lambda: memory_store.list_messages(get_read_connection, email, conv_id))
     if msgs is None:
         return jsonify({"error": "Conversation not found"}), 404
     resp = jsonify({"messages": msgs})

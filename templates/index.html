@@ -2557,6 +2557,34 @@ window.siscaChat = (function () {
     const $ = (id) => document.getElementById(id);
     let currentId = null;          // abhi khuli hui conversation (null = new chat, pehla message bhejne par ban jati hai)
     let conversations = [];
+    let openToken = 0;             // chats tez tez badalne par purani (der se aane wali) request naye chat ko overwrite na kare
+    let topPrefetched = false;
+
+    // ---------- message cache + prefetch: click par network ka intezar nahi
+    const cache = new Map();       // id -> { messages, ts }
+    const inflight = new Map();    // id -> Promise
+    const CACHE_MAX = 20, FRESH_MS = 15000;
+    function cachePut(id, messages) {
+        cache.delete(id); cache.set(id, { messages: messages, ts: Date.now() });
+        while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+    }
+    function fetchMessages(id, force) {
+        if (!force && cache.has(id)) return Promise.resolve(cache.get(id).messages);
+        if (inflight.has(id)) return inflight.get(id);
+        const p = api('/api/conversations/' + encodeURIComponent(id) + '/messages').then((r) => {
+            if (r.ok && r.data) { const msgs = r.data.messages || []; cachePut(id, msgs); return msgs; }
+            const err = new Error('fetch failed'); err.status = r.status; throw err;
+        }).finally(() => { inflight.delete(id); });
+        inflight.set(id, p);
+        return p;
+    }
+    function prefetch(id) { if (!cache.has(id) && !inflight.has(id)) fetchMessages(id).catch(() => {}); }
+    function prefetchTop() {      // sab se naye 3 chats, ek ek karke (server ko ek saath 3 connections na banane padein)
+        if (topPrefetched) return; topPrefetched = true;
+        const ids = conversations.slice(0, 3).map((c) => c.id);
+        let i = 0;
+        (function next() { if (i >= ids.length) return; prefetch(ids[i++]); setTimeout(next, 250); })();
+    }
 
     function loggedInHint() { try { return !!localStorage.getItem('sisca_user'); } catch (e) { return false; } }
     function busy() { return typeof currentAbortController !== 'undefined' && currentAbortController !== null; }
@@ -2629,7 +2657,7 @@ window.siscaChat = (function () {
     async function refresh() {
         const r = await api('/api/conversations');
         if (r.status === 401) { conversations = []; showSection(false); return; }
-        if (r.ok && r.data) { conversations = r.data.conversations || []; showSection(true); render(); }
+        if (r.ok && r.data) { conversations = r.data.conversations || []; showSection(true); render(); setTimeout(prefetchTop, 300); }
     }
 
     // ---------- chat area helpers
@@ -2660,6 +2688,40 @@ window.siscaChat = (function () {
         if (prev && prev.style.display !== 'none' && $('removeImageBtn')) $('removeImageBtn').click();
     }
 
+    function highlightActive() {
+        document.querySelectorAll('#chatHistoryList .chat-history-item').forEach((n) => {
+            const on = Number(n.dataset.id) === currentId;
+            n.classList.toggle('active', on);
+            const t = n.querySelector('.chat-history-title');
+            if (t) { if (on) t.setAttribute('aria-current', 'true'); else t.removeAttribute('aria-current'); }
+        });
+    }
+
+    function showSkeleton() {      // sirf tab dikhta hai jab data 120ms se zyada late ho (warna flash hota)
+        const cm = $('chatMessages');
+        cm.textContent = '';
+        ['user', 'assistant'].forEach((who) => {
+            const d = el('div', 'message ' + who + '-message chat-skeleton');
+            d.setAttribute('aria-hidden', 'true');
+            const wr = el('div', 'message-wrapper'), co = el('div', 'message-content'), p = el('p', 'text-container');
+            p.append(el('span', 'sk-line'), el('span', 'sk-line short'));
+            co.appendChild(p); wr.appendChild(co); d.appendChild(wr); cm.appendChild(d);
+        });
+    }
+
+    function paint(msgs) {
+        const cm = $('chatMessages');
+        cm.classList.add('history-load');            // 0.3s slide-in har purane message par ek saath nahi chalti
+        cm.textContent = '';
+        msgs.forEach(renderMessage);
+        setBrand(false);
+        cm.scrollTop = cm.scrollHeight;
+        requestAnimationFrame(() => cm.classList.remove('history-load'));
+        return cm.querySelectorAll('.message').length;
+    }
+
+    function signature(msgs) { const l = msgs[msgs.length - 1]; return msgs.length + ':' + (l ? l.id : 0); }
+
     function renderMessage(m) {
         if (m.role === 'user') { addMessage(m.content, 'user', false); return; }
         const meta = m.meta || {};
@@ -2678,32 +2740,66 @@ window.siscaChat = (function () {
         addMessage(m.content, 'assistant', false);
     }
 
+    // Background me taza data check (stale-while-revalidate): sirf tab dobara draw jab server par kuch badla ho
+    async function revalidate(id, token, sig, count) {
+        try {
+            const msgs = await fetchMessages(id, true);
+            if (token !== openToken || currentId !== id || busy()) return;
+            if (signature(msgs) === sig) return;
+            if ($('chatMessages').querySelectorAll('.message').length !== count) return;   // is beech user ne kuch bheja
+            paint(msgs);
+        } catch (e) {
+            if (e && e.status === 404 && token === openToken) { await refresh(); }
+        }
+    }
+
     async function open(id) {
         if (busy()) { toast('Please wait for Sisca to finish, or press Stop.', 'info'); return; }
-        const r = await api('/api/conversations/' + encodeURIComponent(id) + '/messages');
-        if (r.status === 401) { showSection(false); return; }
-        if (!r.ok) { toast('That chat is no longer available.', 'error'); await refresh(); return; }
-        resetChatArea();
+        const token = ++openToken;
+        const prevId = currentId;
         currentId = id;
-        (r.data.messages || []).forEach(renderMessage);
-        setBrand(false);
-        const cm = $('chatMessages');
-        cm.scrollTop = cm.scrollHeight;
-        render();
+        highlightActive();                  // sidebar me turant select dikhe
         closeSidebarOnMobile();
+
+        const hit = cache.get(id);
+        if (hit) {                          // cache se: network ke baghair, usi lamhe
+            resetChatArea();
+            const count = paint(hit.messages);
+            if (Date.now() - hit.ts > FRESH_MS) revalidate(id, token, signature(hit.messages), count);
+            return;
+        }
+
+        let skeleton = false;
+        const timer = setTimeout(() => { if (token === openToken) { resetChatArea(); showSkeleton(); setBrand(false); skeleton = true; } }, 120);
+        let msgs;
+        try {
+            msgs = await fetchMessages(id);
+        } catch (e) {
+            clearTimeout(timer);
+            if (token !== openToken) return;
+            if (e && e.status === 401) { showSection(false); }
+            else { toast('That chat is no longer available.', 'error'); }
+            currentId = skeleton ? null : prevId;
+            if (skeleton) { resetChatArea(); setBrand(true); }
+            highlightActive();
+            if (!(e && e.status === 401)) await refresh();
+            return;
+        }
+        clearTimeout(timer);
+        if (token !== openToken) return;    // user ne tab tak doosra chat khol liya
+        resetChatArea();
+        paint(msgs);
     }
 
     function startNew() {
         if (busy()) { toast('Please wait for Sisca to finish, or press Stop.', 'info'); return; }
         currentId = null;
+        openToken++;                           // koi pending "open" ab is nayi chat par nahi chalega
         // Chat khali karna + logo dikhana ek hi synchronous block me: layout sirf EK baar badalta hai aur
         // animation final layout par chalti hai (pehle do alag layout jumps animation ke beech me aate thay).
         resetChatArea();
         setBrand(true);
-        document.querySelectorAll('#chatHistoryList .chat-history-item.active').forEach((n) => {
-            n.classList.remove('active');
-            const t = n.querySelector('.chat-history-title'); if (t) t.removeAttribute('aria-current');
-        });                                    // poori list dobara banane ki zarurat nahi
+        highlightActive();                     // poori list dobara banane ki zarurat nahi
         const mi = $('messageInput');
         if (mi && !mi.disabled) mi.focus({ preventScroll: true });
         closeSidebarOnMobile();
@@ -2745,7 +2841,8 @@ window.siscaChat = (function () {
         const r = await api('/api/conversations/' + id, { method: 'DELETE' });
         if (!r.ok && r.status !== 404) { toast('Could not delete this chat.', 'error'); return; }
         conversations = conversations.filter((c) => c.id !== id);
-        if (id === currentId) { currentId = null; resetChatArea(); setBrand(true); }
+        cache.delete(id);
+        if (id === currentId) { openToken++; currentId = null; resetChatArea(); setBrand(true); }
         render();
     }
 
@@ -2758,9 +2855,13 @@ window.siscaChat = (function () {
         else conversations.unshift({ id: currentId, title: data.conversation_title || 'New chat', updated_at: now });
         showSection(true);
         render();
+        const cid = currentId;
+        cache.delete(cid);                         // purani copy me naya jawab nahi
+        setTimeout(() => { if (currentId === cid) prefetch(cid); }, 1500);   // chat se wapas aane par turant khule
     }
 
     function onLogout() {
+        openToken++; cache.clear(); inflight.clear(); topPrefetched = false;
         currentId = null; conversations = [];
         $('chatHistoryList').textContent = '';
         showSection(false);
@@ -2775,12 +2876,14 @@ window.siscaChat = (function () {
             else if (e.target.closest('.ch-delete')) remove(item);
             else if (e.target.closest('.chat-history-title')) open(Number(item.dataset.id));
         });
+        const warm = (e) => { const it = e.target.closest && e.target.closest('.chat-history-item'); if (it) prefetch(Number(it.dataset.id)); };
+        ['mouseover', 'pointerdown', 'focusin', 'touchstart'].forEach((ev) => $('chatHistoryList').addEventListener(ev, warm, { passive: true }));
         if (loggedInHint()) refresh();
     }
     document.addEventListener('DOMContentLoaded', init);
 
     return { currentId: () => currentId, onChatResponse, onLogout, refresh, open, startNew,
-             _state: () => ({ currentId, conversations }) };
+             _state: () => ({ currentId, conversations }), _cache: cache };
 })();
 </script>
 

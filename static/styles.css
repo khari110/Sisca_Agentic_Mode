@@ -1847,3 +1847,15 @@ body:not(.keys-page-open) .centered-layout:has(.chat-messages .message) .chat-me
     .brand-wrapper { animation: none; }                                   /* float band */
     .brand-wrapper.show-tech { animation: techFadeIn 0.3s ease-out forwards; }   /* sirf halka fade-in */
 }
+
+/* ===== History open: no slide-in storm + loading skeleton ===== */
+.chat-messages.history-load .message { animation: none; }
+.chat-skeleton .sk-line {
+    display: block; width: 260px; max-width: 70vw; height: 12px; margin: 8px 0; border-radius: 6px;
+    background: linear-gradient(90deg, rgba(69, 90, 100, 0.08) 25%, rgba(69, 90, 100, 0.18) 37%, rgba(69, 90, 100, 0.08) 63%);
+    background-size: 400% 100%;
+    animation: skShimmer 1.2s ease infinite;
+}
+.chat-skeleton .sk-line.short { width: 150px; }
+@keyframes skShimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
+@media (prefers-reduced-motion: reduce) { .chat-skeleton .sk-line { animation: none; } }
