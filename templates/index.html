@@ -59,6 +59,13 @@
 
         <hr class="sidebar-divider">
 
+        <!-- Chat history: sirf logged-in users ko dikhta hai -->
+        <div class="sidebar-section chat-history-section" id="chatHistorySection" hidden>
+            <button type="button" id="newChatBtn" class="new-chat-btn"><i class="fas fa-plus"></i> New chat</button>
+            <div class="chat-history-list" id="chatHistoryList" role="list" aria-label="Chat history"></div>
+        </div>
+        <hr class="sidebar-divider" id="chatHistoryDivider" hidden>
+
         <!-- Controls Section -->
         <div class="sidebar-section">
             <div class="control-grid" style="display: grid; grid-template-columns: 1fr 1fr; width: 100%; text-align: center;">
@@ -752,6 +759,7 @@ async function handleLogout() {
 
     // Frontend se user ka data hata rahe hain
     localStorage.removeItem('sisca_user');
+    if (window.siscaChat) window.siscaChat.onLogout();
 
     document.getElementById('currentUserDisplay').innerText = 'Guest Mode';
     document.getElementById('authButtonsDiv').style.display = 'flex';
@@ -1672,6 +1680,7 @@ const chatForm = document.getElementById('chatForm');
                         user_email: userEmail,
                         is_agent_active: isAgentActive,
                         is_visualize_active: isVisualizeModeOn, // NAYA FIX: Direct Dashboard button k variable se link kar dia
+                        conversation_id: (window.siscaChat ? window.siscaChat.currentId() : null), // chat history: kis chat me ye message jaye
                         user_keys: getRequestUserKeys() // user ki apni Gemini/Groq keys (agar add ki hon)
                     })
                 });
@@ -1687,6 +1696,7 @@ const chatForm = document.getElementById('chatForm');
 
                 const data = await response.json();
                 removeTypingIndicator();
+                if (window.siscaChat) window.siscaChat.onChatResponse(data);   // sidebar list + current chat id update
 
                 if (data.warning_alert) {
                     const warningModal = document.getElementById('guestWarningModal');
@@ -2540,5 +2550,227 @@ document.addEventListener("DOMContentLoaded", function() {
     apply();
 })();
 </script>
+
+<script>
+// ====== CHAT HISTORY (logged-in users): sidebar list, reopen old chats, new chat, rename, delete ======
+window.siscaChat = (function () {
+    const $ = (id) => document.getElementById(id);
+    let currentId = null;          // abhi khuli hui conversation (null = new chat, pehla message bhejne par ban jati hai)
+    let conversations = [];
+
+    function loggedInHint() { try { return !!localStorage.getItem('sisca_user'); } catch (e) { return false; } }
+    function busy() { return typeof currentAbortController !== 'undefined' && currentAbortController !== null; }
+    function toast(msg, type) { if (typeof showNotification === 'function') showNotification(msg, type || 'info'); }
+    function showSection(on) { $('chatHistorySection').hidden = !on; $('chatHistoryDivider').hidden = !on; }
+    function isMobile() { return window.innerWidth <= 900; }
+    function closeSidebarOnMobile() { if (isMobile() && $('closeSidebar')) $('closeSidebar').click(); }
+
+    async function api(path, opts) {
+        const r = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}));
+        let data = null;
+        try { data = await r.json(); } catch (e) {}
+        return { ok: r.ok, status: r.status, data: data };
+    }
+
+    function groupLabel(iso) {
+        const d = new Date(iso);
+        if (isNaN(d)) return 'Older';
+        const now = new Date();
+        const t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const days = Math.floor((t0 - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+        if (days <= 0) return 'Today';
+        if (days === 1) return 'Yesterday';
+        if (days <= 7) return 'Previous 7 days';
+        return 'Older';
+    }
+
+    function el(tag, cls, text) {
+        const e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text !== undefined) e.textContent = text;     // titles hamesha textContent se (XSS safe)
+        return e;
+    }
+
+    function render() {
+        const list = $('chatHistoryList');
+        list.textContent = '';
+        if (!conversations.length) {
+            list.appendChild(el('div', 'chat-history-empty', 'No chats yet. Start a conversation and it will appear here.'));
+            return;
+        }
+        let lastGroup = null;
+        conversations.forEach((c) => {
+            const g = groupLabel(c.updated_at);
+            if (g !== lastGroup) { list.appendChild(el('div', 'chat-history-group', g)); lastGroup = g; }
+
+            const item = el('div', 'chat-history-item' + (c.id === currentId ? ' active' : ''));
+            item.setAttribute('role', 'listitem');
+            item.dataset.id = String(c.id);
+
+            const title = el('button', 'chat-history-title', c.title);
+            title.type = 'button';
+            title.title = c.title;
+            if (c.id === currentId) title.setAttribute('aria-current', 'true');
+
+            const actions = el('div', 'chat-history-actions');
+            const ren = el('button', 'chat-history-icon ch-rename'); ren.type = 'button';
+            ren.title = 'Rename'; ren.setAttribute('aria-label', 'Rename chat');
+            ren.innerHTML = '<i class="fas fa-pen"></i>';
+            const del = el('button', 'chat-history-icon ch-delete'); del.type = 'button';
+            del.title = 'Delete'; del.setAttribute('aria-label', 'Delete chat');
+            del.innerHTML = '<i class="fas fa-trash"></i>';
+            actions.append(ren, del);
+
+            item.append(title, actions);
+            list.appendChild(item);
+        });
+    }
+
+    async function refresh() {
+        const r = await api('/api/conversations');
+        if (r.status === 401) { conversations = []; showSection(false); return; }
+        if (r.ok && r.data) { conversations = r.data.conversations || []; showSection(true); render(); }
+    }
+
+    // ---------- chat area helpers
+    function setBrand(visible) {
+        const b = $('brandWrapper');
+        if (!b) return;
+        if (visible) {
+            b.style.display = 'flex';
+            setTimeout(() => { b.classList.remove('hide-tech'); b.classList.add('show-tech'); }, 30);
+        } else {
+            b.classList.remove('show-tech'); b.classList.add('hide-tech'); b.style.display = 'none';
+        }
+    }
+    function resetChatArea() {
+        if (typeof closeLiveScreen === 'function') { try { closeLiveScreen(); } catch (e) {} }
+        const rp = $('rightPanelContent');
+        if (rp) rp.classList.remove('show');
+        try { if (typeof currentAudio !== 'undefined' && currentAudio) currentAudio.pause(); } catch (e) {}
+        $('chatMessages').textContent = '';
+        const prev = $('imagePreviewContainer');
+        if (prev && prev.style.display !== 'none' && $('removeImageBtn')) $('removeImageBtn').click();
+    }
+
+    function renderMessage(m) {
+        if (m.role === 'user') { addMessage(m.content, 'user', false); return; }
+        const meta = m.meta || {};
+        if (meta.panel) {
+            addMessage(meta.chart_url ? 'Data Analysis complete. Chart displayed on the workspace.'
+                                      : 'Research complete. Results are shown in the side panel.', 'assistant', false);
+            const box = $('chatMessages').lastElementChild && $('chatMessages').lastElementChild.querySelector('.message-content');
+            if (box) {
+                const btn = el('button', 'chat-view-report-btn', meta.chart_url ? 'View chart & report' : 'View report');
+                btn.type = 'button';
+                btn.addEventListener('click', () => displayInRightPanel(m.content, meta.chart_url || null, !!meta.agent));
+                box.appendChild(btn);
+            }
+            return;
+        }
+        addMessage(m.content, 'assistant', false);
+    }
+
+    async function open(id) {
+        if (busy()) { toast('Please wait for Sisca to finish, or press Stop.', 'info'); return; }
+        const r = await api('/api/conversations/' + encodeURIComponent(id) + '/messages');
+        if (r.status === 401) { showSection(false); return; }
+        if (!r.ok) { toast('That chat is no longer available.', 'error'); await refresh(); return; }
+        resetChatArea();
+        currentId = id;
+        (r.data.messages || []).forEach(renderMessage);
+        setBrand(false);
+        const cm = $('chatMessages');
+        cm.scrollTop = cm.scrollHeight;
+        render();
+        closeSidebarOnMobile();
+    }
+
+    function startNew() {
+        if (busy()) { toast('Please wait for Sisca to finish, or press Stop.', 'info'); return; }
+        currentId = null;
+        resetChatArea();
+        setBrand(true);
+        render();
+        const mi = $('messageInput');
+        if (mi && !mi.disabled) mi.focus();
+        closeSidebarOnMobile();
+    }
+
+    function startRename(item) {
+        const id = Number(item.dataset.id);
+        const conv = conversations.find((c) => c.id === id);
+        if (!conv) return;
+        const titleBtn = item.querySelector('.chat-history-title');
+        const input = el('input', 'chat-history-rename-input');
+        input.type = 'text'; input.value = conv.title; input.maxLength = 80;
+        input.setAttribute('aria-label', 'Chat title');
+        let done = false;
+        const finish = async (save) => {
+            if (done) return; done = true;
+            const val = input.value.trim();
+            if (save && val && val !== conv.title) {
+                const r = await api('/api/conversations/' + id, { method: 'PATCH', body: JSON.stringify({ title: val }) });
+                if (r.ok && r.data) conv.title = r.data.title;
+                else { toast('Could not rename this chat.', 'error'); if (r.status === 404) { await refresh(); return; } }
+            }
+            render();
+        };
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+            else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+        });
+        input.addEventListener('blur', () => finish(true));
+        titleBtn.replaceWith(input);
+        input.focus(); input.select();
+    }
+
+    async function remove(item) {
+        const id = Number(item.dataset.id);
+        const conv = conversations.find((c) => c.id === id);
+        if (id === currentId && busy()) { toast('Please wait for Sisca to finish, or press Stop.', 'info'); return; }
+        if (!window.confirm('Delete "' + (conv ? conv.title : 'this chat') + '"? This cannot be undone.')) return;
+        const r = await api('/api/conversations/' + id, { method: 'DELETE' });
+        if (!r.ok && r.status !== 404) { toast('Could not delete this chat.', 'error'); return; }
+        conversations = conversations.filter((c) => c.id !== id);
+        if (id === currentId) { currentId = null; resetChatArea(); setBrand(true); }
+        render();
+    }
+
+    function onChatResponse(data) {
+        if (!data || !data.conversation_id) return;
+        currentId = data.conversation_id;
+        const now = new Date().toISOString();
+        const i = conversations.findIndex((c) => c.id === currentId);
+        if (i >= 0) { const c = conversations.splice(i, 1)[0]; c.updated_at = now; conversations.unshift(c); }
+        else conversations.unshift({ id: currentId, title: data.conversation_title || 'New chat', updated_at: now });
+        showSection(true);
+        render();
+    }
+
+    function onLogout() {
+        currentId = null; conversations = [];
+        $('chatHistoryList').textContent = '';
+        showSection(false);
+    }
+
+    function init() {
+        $('newChatBtn').addEventListener('click', startNew);
+        $('chatHistoryList').addEventListener('click', (e) => {
+            const item = e.target.closest('.chat-history-item');
+            if (!item) return;
+            if (e.target.closest('.ch-rename')) startRename(item);
+            else if (e.target.closest('.ch-delete')) remove(item);
+            else if (e.target.closest('.chat-history-title')) open(Number(item.dataset.id));
+        });
+        if (loggedInHint()) refresh();
+    }
+    document.addEventListener('DOMContentLoaded', init);
+
+    return { currentId: () => currentId, onChatResponse, onLogout, refresh, open, startNew,
+             _state: () => ({ currentId, conversations }) };
+})();
+</script>
+
 </body>
 </html>

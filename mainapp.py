@@ -1184,7 +1184,7 @@ _ACTION_RE = re.compile(r"\b(send|bhej\w*|schedule|yes|ok|okay)\b", re.I)
 
 
 def process_with_gemini(user_message, image_base64=None, data_file=None, user_email="guest", is_voice=False, is_agent_active=False):
-    hkey = history_key_for(user_email)   # har guest/user ki alag chat memory
+    hkey = (getattr(g, "conv_key", None) if has_request_context() else None) or history_key_for(user_email)   # har guest / har conversation ki alag chat memory
     gem_keys = active_gemini_keys()      # user ki apni keys (agar di hon) warna server ki
     groq_keys = active_groq_keys()
     
@@ -1192,7 +1192,10 @@ def process_with_gemini(user_message, image_base64=None, data_file=None, user_em
         chat_histories[hkey] = []
         # PERSISTENT MEMORY: server restart / naye worker ke baad DB se purani chat wapas load karo
         try:
-            for _role, _text in memory_store.load_recent_messages(get_db_connection, user_email):
+            for _role, _text in memory_store.load_recent_messages(get_db_connection, user_email,
+                                                                   conversation_id=getattr(g, "conv_id", None) if has_request_context() else None):
+                if not chat_histories[hkey] and _role != "user":
+                    continue   # Gemini history user turn se shuru hoti hai
                 chat_histories[hkey].append(types.Content(role=_role, parts=[types.Part.from_text(text=_text)]))
         except Exception as e:
             print("Memory history restore skipped:", e)
@@ -1508,7 +1511,7 @@ def upload_data():
         return jsonify({"error": "This file type is not allowed."}), 400
     try:
         _sweep_old_files(UPLOADS_DIR)
-        _sweep_old_files(OUTPUTS_DIR)
+        _sweep_old_files(OUTPUTS_DIR, 30 * 24 * 3600)   # charts chat history me dobara khulte hain
     except Exception as e:
         print("sweep skipped:", e)
     filepath = os.path.join(_user_upload_dir(create=True), filename)
@@ -1697,14 +1700,16 @@ def reset_password():
 
 @app.route("/api/clear-chat", methods=["POST"])
 def clear_chat_history():
-    # Sirf us specific user (ya us guest session) ki chat clear hogi
-    key = history_key_for(current_user_email() or "guest")
-    if key in chat_histories:
-        chat_histories[key] = []
-    if current_user_email():
-        try: memory_store.delete_messages(get_db_connection, current_user_email())
-        except Exception as e: print("Memory clear skipped:", e)
-
+    # Sirf in-memory context reset hota hai. Saved conversations (DB) yahan se kabhi delete nahi hoti:
+    # unke liye DELETE /api/conversations/<id> hai.
+    user = current_user_email()
+    if user:
+        body = request.get_json(silent=True) or {}
+        chat_histories.pop(f"{user}#{body.get('conversation_id')}", None)
+    else:
+        key = history_key_for("guest")
+        if key in chat_histories:
+            chat_histories[key] = []
     return jsonify({"success": True, "message": "Chat memory cleared."})
 
 @app.route("/api/send-otp", methods=["POST"])
@@ -1905,6 +1910,94 @@ def consume_usage(key, field, limit):
     _usage_fallback[k] = n + 1
     return True, n + 1
 
+def _resolve_conversation(user_email, requested_id, first_message):
+    """(conv_id, title, is_new) ya (None, None, False) agar DB nahi. Sirf apni conversation reuse hoti hai."""
+    try:
+        cid = int(requested_id) if requested_id not in (None, "") else None
+    except (TypeError, ValueError):
+        cid = None
+    try:
+        if cid is not None:
+            conv = memory_store.get_conversation(get_db_connection, user_email, cid)
+            if conv:
+                return conv["id"], conv["title"], False
+        title = memory_store.make_title(first_message)
+        new_id = memory_store.create_conversation(get_db_connection, user_email, title)
+        return (new_id, title, True) if new_id else (None, None, False)
+    except Exception as e:
+        print("Conversation resolve skipped:", e)
+        return None, None, False
+
+
+def _ui_meta(resp, agent_on):
+    """History reopen par frontend ko pata hona chahiye ke jawab chart/side-panel me dikhaya gaya tha."""
+    text = resp.get("response") or ""
+    meta = {}
+    if resp.get("chart_url"):
+        meta["chart_url"] = resp["chart_url"]
+    if resp.get("chart_url") or (agent_on and (text.count("\n") + 1 > 5 or len(text) > 250)):
+        meta["panel"] = True
+        meta["agent"] = bool(agent_on)
+    return meta or None
+
+
+# ===============================
+# CONVERSATIONS API (chat history sidebar)
+# ===============================
+def _need_user():
+    email = current_user_email()
+    if not email:
+        return None, (jsonify({"error": "Login required"}), 401)
+    return email, None
+
+
+@app.route("/api/conversations", methods=["GET"])
+@rate_limit(120, 60)
+def api_list_conversations():
+    email, err = _need_user()
+    if err: return err
+    resp = jsonify({"conversations": memory_store.list_conversations(get_db_connection, email)})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/conversations/<int:conv_id>/messages", methods=["GET"])
+@rate_limit(120, 60)
+def api_conversation_messages(conv_id):
+    email, err = _need_user()
+    if err: return err
+    msgs = memory_store.list_messages(get_db_connection, email, conv_id)
+    if msgs is None:
+        return jsonify({"error": "Conversation not found"}), 404
+    resp = jsonify({"messages": msgs})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/conversations/<int:conv_id>", methods=["PATCH"])
+@rate_limit(60, 60)
+def api_rename_conversation(conv_id):
+    email, err = _need_user()
+    if err: return err
+    title = memory_store.clean_title((request.get_json(silent=True) or {}).get("title", ""))
+    if not title:
+        return jsonify({"error": "Title cannot be empty."}), 400
+    if not memory_store.rename_conversation(get_db_connection, email, conv_id, title):
+        return jsonify({"error": "Conversation not found"}), 404
+    return jsonify({"success": True, "title": title})
+
+
+@app.route("/api/conversations/<int:conv_id>", methods=["DELETE"])
+@rate_limit(60, 60)
+def api_delete_conversation(conv_id):
+    email, err = _need_user()
+    if err: return err
+    if not memory_store.delete_conversation(get_db_connection, email, conv_id):
+        return jsonify({"error": "Conversation not found"}), 404
+    chat_histories.pop(f"{email}#{conv_id}", None)
+    return jsonify({"success": True})
+
+
 _EMAIL_IN_TEXT = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+")
 
 
@@ -1973,12 +2066,21 @@ def chat():
     # User ki apni Gemini/Groq keys (optional) - sirf is request ke liye
     set_request_user_keys(data.get("user_keys"))
 
+    conv_id = conv_title = None
+    conv_new = False
+    if user_email != "guest":
+        conv_id, conv_title, conv_new = _resolve_conversation(user_email, data.get("conversation_id"), user_message)
+        if conv_id:
+            g.conv_id = conv_id
+            g.conv_key = f"{user_email}#{conv_id}"
+
     response = process_with_gemini(user_message, image_base64, data_file, user_email, is_voice, is_agent_active)
 
     # PERSISTENT MEMORY: exchange DB me save + naye durable facts background me nikalo
     if user_email != "guest" and response and response.get("response"):
         try:
-            memory_store.save_exchange(get_db_connection, user_email, user_message, response["response"])
+            memory_store.save_exchange(get_db_connection, user_email, user_message, response["response"],
+                                       conversation_id=conv_id, meta=_ui_meta(response, is_agent_active))
             _gk, _qk = list(active_gemini_keys()), list(active_groq_keys())  # request context khatam hone se pehle
             memory_store.extract_and_store_async(
                 get_db_connection, user_email, user_message, response["response"],
@@ -1986,6 +2088,11 @@ def chat():
         except Exception as e:
             print("Memory save skipped:", e)
     
+    if conv_id and isinstance(response, dict):
+        response["conversation_id"] = conv_id
+        response["conversation_title"] = conv_title
+        response["conversation_new"] = conv_new
+
     # --- NAYI LOGIC: Generate Audio if Voice Command was used ---
     if is_voice and response and "response" in response:
         # Pabandiyaan (Length limit) hata di taake lamba text bhi bol sakay

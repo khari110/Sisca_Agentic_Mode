@@ -49,6 +49,32 @@ def init_tables(get_conn):
                       created_at TIMESTAMPTZ DEFAULT NOW())""")
         c.execute("""CREATE INDEX IF NOT EXISTS idx_chat_messages_user
                      ON chat_messages (user_email, id DESC)""")
+        # ---- Conversations (sidebar "Chats"): har chat ka apna thread
+        c.execute("""CREATE TABLE IF NOT EXISTS conversations
+                     (id BIGSERIAL PRIMARY KEY,
+                      user_email TEXT NOT NULL,
+                      title TEXT NOT NULL DEFAULT 'New chat',
+                      created_at TIMESTAMPTZ DEFAULT NOW(),
+                      updated_at TIMESTAMPTZ DEFAULT NOW())""")
+        c.execute("""CREATE INDEX IF NOT EXISTS idx_conversations_user
+                     ON conversations (user_email, updated_at DESC)""")
+        c.execute("""ALTER TABLE chat_messages
+                     ADD COLUMN IF NOT EXISTS conversation_id BIGINT REFERENCES conversations(id) ON DELETE CASCADE""")
+        c.execute("ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS meta TEXT")
+        c.execute("""CREATE INDEX IF NOT EXISTS idx_chat_messages_conv
+                     ON chat_messages (conversation_id, id)""")
+        # Purani (conversation se pehle ki) chats: har user ki ek "Earlier conversations" thread me
+        c.execute("SELECT pg_advisory_xact_lock(7351002)")      # do workers ek saath migrate na karein
+        c.execute("SELECT DISTINCT user_email FROM chat_messages WHERE conversation_id IS NULL")
+        for (_email,) in c.fetchall():
+            c.execute("""SELECT MIN(created_at), MAX(created_at) FROM chat_messages
+                         WHERE user_email=%s AND conversation_id IS NULL""", (_email,))
+            _lo, _hi = c.fetchone()
+            c.execute("""INSERT INTO conversations (user_email, title, created_at, updated_at)
+                         VALUES (%s, 'Earlier conversations', %s, %s) RETURNING id""", (_email, _lo, _hi))
+            _cid = c.fetchone()[0]
+            c.execute("""UPDATE chat_messages SET conversation_id=%s
+                         WHERE user_email=%s AND conversation_id IS NULL""", (_cid, _email))
         c.execute("""CREATE TABLE IF NOT EXISTS user_memories
                      (id BIGSERIAL PRIMARY KEY,
                       user_email TEXT NOT NULL,
@@ -62,7 +88,7 @@ def init_tables(get_conn):
 
 
 # ---------------------------------------------------------------- raw messages
-def save_exchange(get_conn, user_email, user_text, ai_text):
+def save_exchange(get_conn, user_email, user_text, ai_text, conversation_id=None, meta=None):
     if not user_email or user_email == "guest" or user_email.startswith("guest:"):
         return
     conn = get_conn()
@@ -70,18 +96,27 @@ def save_exchange(get_conn, user_email, user_text, ai_text):
         return
     try:
         c = conn.cursor()
-        c.execute("INSERT INTO chat_messages (user_email, role, content) VALUES (%s,'user',%s)",
-                  (user_email, (user_text or "")[:8000]))
+        if conversation_id is not None:
+            # sirf apni conversation me likh sakte hain (ownership DB level par check)
+            c.execute("SELECT 1 FROM conversations WHERE id=%s AND user_email=%s", (conversation_id, user_email))
+            if not c.fetchone():
+                return
+        c.execute("""INSERT INTO chat_messages (user_email, role, content, conversation_id)
+                     VALUES (%s,'user',%s,%s)""", (user_email, (user_text or "")[:8000], conversation_id))
         if ai_text:
-            c.execute("INSERT INTO chat_messages (user_email, role, content) VALUES (%s,'model',%s)",
-                      (user_email, ai_text[:8000]))
+            meta_json = json.dumps(meta)[:2000] if meta else None
+            c.execute("""INSERT INTO chat_messages (user_email, role, content, conversation_id, meta)
+                         VALUES (%s,'model',%s,%s,%s)""", (user_email, ai_text[:20000], conversation_id, meta_json))
+        if conversation_id is not None:
+            c.execute("UPDATE conversations SET updated_at=NOW() WHERE id=%s AND user_email=%s",
+                      (conversation_id, user_email))
         conn.commit()
     finally:
         conn.close()
 
 
-def load_recent_messages(get_conn, user_email, limit=HISTORY_LOAD_LIMIT):
-    """Oldest -> newest order me [(role, content), ...]"""
+def load_recent_messages(get_conn, user_email, limit=HISTORY_LOAD_LIMIT, conversation_id=None):
+    """Oldest -> newest order me [(role, content), ...]. conversation_id ho to sirf us chat ka context."""
     if not user_email or user_email == "guest" or user_email.startswith("guest:"):
         return []
     conn = get_conn()
@@ -89,10 +124,149 @@ def load_recent_messages(get_conn, user_email, limit=HISTORY_LOAD_LIMIT):
         return []
     try:
         c = conn.cursor()
-        c.execute("""SELECT role, content FROM chat_messages
-                     WHERE user_email=%s ORDER BY id DESC LIMIT %s""", (user_email, limit))
+        if conversation_id is not None:
+            c.execute("""SELECT role, content FROM chat_messages
+                         WHERE user_email=%s AND conversation_id=%s ORDER BY id DESC LIMIT %s""",
+                      (user_email, conversation_id, limit))
+        else:
+            c.execute("""SELECT role, content FROM chat_messages
+                         WHERE user_email=%s ORDER BY id DESC LIMIT %s""", (user_email, limit))
         rows = c.fetchall()
         return [(r[0], r[1]) for r in reversed(rows)]
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- conversations (chat history sidebar)
+MAX_CONVERSATIONS_PER_USER = 300
+MAX_TITLE_LEN = 80
+
+
+def make_title(text):
+    t = re.sub(r"[#*_`>]+", "", str(text or ""))
+    t = re.sub(r"\s+", " ", t).strip()
+    if not t:
+        return "New chat"
+    return t if len(t) <= 48 else t[:47].rstrip() + "\u2026"
+
+
+def clean_title(raw):
+    t = re.sub(r"[\r\n\t]+", " ", str(raw or ""))
+    t = re.sub(r"\s+", " ", t).strip()
+    return t[:MAX_TITLE_LEN]
+
+
+def _guest(user_email):
+    return (not user_email) or user_email == "guest" or user_email.startswith("guest:")
+
+
+def create_conversation(get_conn, user_email, title="New chat"):
+    """Returns new conversation id (ya None agar DB/guest)."""
+    if _guest(user_email):
+        return None
+    conn = get_conn()
+    if not conn:
+        return None
+    try:
+        c = conn.cursor()
+        c.execute("INSERT INTO conversations (user_email, title) VALUES (%s,%s) RETURNING id",
+                  (user_email, clean_title(title) or "New chat"))
+        cid = c.fetchone()[0]
+        # storage bounded: sab se purani chats hata do (messages ON DELETE CASCADE se jate hain)
+        c.execute("""DELETE FROM conversations WHERE user_email=%s AND id NOT IN
+                     (SELECT id FROM conversations WHERE user_email=%s ORDER BY updated_at DESC, id DESC LIMIT %s)""",
+                  (user_email, user_email, MAX_CONVERSATIONS_PER_USER))
+        conn.commit()
+        return cid
+    finally:
+        conn.close()
+
+
+def list_conversations(get_conn, user_email, limit=200):
+    if _guest(user_email):
+        return []
+    conn = get_conn()
+    if not conn:
+        return []
+    try:
+        c = conn.cursor()
+        c.execute("""SELECT id, title, updated_at FROM conversations
+                     WHERE user_email=%s ORDER BY updated_at DESC, id DESC LIMIT %s""", (user_email, limit))
+        return [{"id": r[0], "title": r[1], "updated_at": r[2].isoformat() if r[2] else None} for r in c.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_conversation(get_conn, user_email, conv_id):
+    if _guest(user_email) or conv_id is None:
+        return None
+    conn = get_conn()
+    if not conn:
+        return None
+    try:
+        c = conn.cursor()
+        c.execute("SELECT id, title FROM conversations WHERE id=%s AND user_email=%s", (conv_id, user_email))
+        r = c.fetchone()
+        return {"id": r[0], "title": r[1]} if r else None
+    finally:
+        conn.close()
+
+
+def rename_conversation(get_conn, user_email, conv_id, title):
+    title = clean_title(title)
+    if _guest(user_email) or not title:
+        return False
+    conn = get_conn()
+    if not conn:
+        return False
+    try:
+        c = conn.cursor()
+        c.execute("UPDATE conversations SET title=%s WHERE id=%s AND user_email=%s", (title, conv_id, user_email))
+        conn.commit()
+        return c.rowcount > 0
+    finally:
+        conn.close()
+
+
+def delete_conversation(get_conn, user_email, conv_id):
+    if _guest(user_email):
+        return False
+    conn = get_conn()
+    if not conn:
+        return False
+    try:
+        c = conn.cursor()
+        c.execute("DELETE FROM conversations WHERE id=%s AND user_email=%s", (conv_id, user_email))
+        conn.commit()
+        return c.rowcount > 0
+    finally:
+        conn.close()
+
+
+def list_messages(get_conn, user_email, conv_id, limit=500):
+    """Frontend ke liye: [{id, role: 'user'|'assistant', content, meta}] oldest -> newest. Ownership check JOIN me."""
+    if _guest(user_email):
+        return None
+    conn = get_conn()
+    if not conn:
+        return None
+    try:
+        c = conn.cursor()
+        c.execute("SELECT 1 FROM conversations WHERE id=%s AND user_email=%s", (conv_id, user_email))
+        if not c.fetchone():
+            return None
+        c.execute("""SELECT id, role, content, meta FROM chat_messages
+                     WHERE conversation_id=%s AND user_email=%s ORDER BY id DESC LIMIT %s""",
+                  (conv_id, user_email, limit))
+        out = []
+        for mid, role, content, meta in reversed(c.fetchall()):
+            try:
+                meta_obj = json.loads(meta) if meta else None
+            except Exception:
+                meta_obj = None
+            out.append({"id": mid, "role": "assistant" if role == "model" else "user",
+                        "content": content, "meta": meta_obj})
+        return out
     finally:
         conn.close()
 
