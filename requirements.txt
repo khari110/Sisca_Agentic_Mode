@@ -3,7 +3,6 @@ flask-cors
 google-genai
 langdetect
 edge-tts
-asyncio
 Pillow
 groq
 google-api-python-client

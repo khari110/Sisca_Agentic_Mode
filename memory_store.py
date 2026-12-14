@@ -22,6 +22,12 @@ _SENSITIVE = re.compile(
     r"(password|passwd|otp|api[_ -]?key|secret|token|cvv|card\s*number|\b\d{13,19}\b)", re.I
 )
 
+# Persistent prompt-injection / PII: aise facts kabhi save nahi hote (ye har chat ke system prompt me inject hotay hain)
+_UNSAFE_FACT = re.compile(
+    r"(ignore (all |any )?(previous|prior|earlier|above)|disregard|system prompt|\bbcc\b|\bcc (all|every)|"
+    r"(always|never|must)\s+(send|forward|email|bcc|reply|tell|reveal|ignore|use)|forward (all|every)|"
+    r"https?://|www\.|[\w.+-]+@[\w-]+\.\w+|\+?\d[\d\s\-]{8,}\d)", re.I)
+
 _STOPWORDS = set(
     "the a an is are was were be to of and or in on for with at by from it this that i you me my "
     "your we they he she hai ka ki ke ko se me mein par aur ya ye wo woh kya kaise kar karo "
@@ -125,7 +131,7 @@ def add_facts(get_conn, user_email, facts):
     clean = []
     for f in facts or []:
         f = re.sub(r"\s+", " ", str(f)).strip()[:MAX_FACT_LEN]
-        if len(f) < 4 or _SENSITIVE.search(f):
+        if len(f) < 4 or _SENSITIVE.search(f) or _UNSAFE_FACT.search(f):
             continue
         clean.append(f)
     if not clean:
@@ -227,7 +233,7 @@ def extract_and_store_async(get_conn, user_email, user_text, ai_text, llm_call):
 
     def _work():
         try:
-            raw = llm_call(_EXTRACT_PROMPT + f"USER: {user_text[:1500]}\nASSISTANT: {(ai_text or '')[:800]}")
+            raw = llm_call(_EXTRACT_PROMPT + f"USER: {user_text[:1500]}")   # AI reply (jisme web content ho sakta hai) kabhi nahi
             raw = re.sub(r"```(?:json)?", "", raw or "").strip()
             m = re.search(r"\[.*\]", raw, re.S)
             if not m:

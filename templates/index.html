@@ -599,7 +599,9 @@ document.addEventListener('DOMContentLoaded', () => {
             // Agar message me emoji ho to usay clean kar dega
             let cleanMessage = message.replace('⚠️ ', '');
 
-            toast.innerHTML = `<i class="${iconClass}"></i> <span>${cleanMessage}</span>`;
+            const _ic = document.createElement('i'); _ic.className = iconClass;
+            const _sp = document.createElement('span'); _sp.textContent = cleanMessage;
+            toast.append(_ic, document.createTextNode(' '), _sp);
             container.appendChild(toast);
 
             // 4 seconds ke baad slide-out karke remove ho jayega
@@ -1230,7 +1232,9 @@ const chatForm = document.getElementById('chatForm');
 
         function formatText(text) {
             if (!text) return "";
-            return text
+            // XSS fix: AI/web content ko HTML ki tarah kabhi render nahi karte - pehle escape, phir formatting
+            const esc = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            return esc(text)
                 .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
                 .replace(/^[ \t]*#{1,6}[ \t]+(.+)$/gm, '<strong>$1</strong>')
                 .replace(/^[ \t]*[-*\u2022][ \t]+/gm, '\u2022 ')
